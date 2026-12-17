@@ -9,16 +9,16 @@ _editor_selection_refresh() {
 
 _editor_selection_move() {
   (( REGION_ACTIVE )) || MARK=$CURSOR
-  REGION_ACTIVE=1
-  zle "${WIDGET#select-}"
-  REGION_ACTIVE=1
+  local movement=${WIDGET#select-}
+  zle "${movement%-or-history}"
+  REGION_ACTIVE=$(( CURSOR != MARK ))
   _editor_selection_refresh
 }
 
 _editor_selection_all() {
   MARK=0
   CURSOR=${#BUFFER}
-  REGION_ACTIVE=1
+  REGION_ACTIVE=$(( CURSOR != MARK ))
   _editor_selection_refresh
 }
 
@@ -28,23 +28,30 @@ _editor_selection_clear() {
 }
 
 _editor_selection_delete() {
-  if (( ! REGION_ACTIVE )); then
-    zle "${WIDGET#selection-or-}"
-    return
+  if (( REGION_ACTIVE && CURSOR != MARK )); then
+    if (( CURSOR > MARK )); then
+      zle .exchange-point-and-mark -N
+    fi
+    BUFFER[CURSOR+1,MARK]=''
+    MARK=$CURSOR
+    _editor_selection_clear
+  elif (( $# )); then
+    zle "$1"
   fi
-  local start=$MARK end=$CURSOR
-  if (( start > end )); then
-    start=$CURSOR
-    end=$MARK
-  fi
-  BUFFER="${BUFFER[1,$start]}${BUFFER[$((end + 1)),-1]}"
-  CURSOR=$start
-  _editor_selection_clear
+}
+
+_editor_selection_delete_or_fallback() {
+  _editor_selection_delete "${WIDGET#selection-or-}"
 }
 
 _editor_selection_insert() {
-  (( REGION_ACTIVE )) && _editor_selection_delete
+  _editor_selection_delete
   zle .self-insert
+}
+
+_editor_selection_pair() {
+  _editor_selection_delete
+  zle "editor-selection-original-$WIDGET"
 }
 
 zle -N self-insert _editor_selection_insert
@@ -66,9 +73,21 @@ bindkey '^[' clear-active-region
     zle -N "select-$movement" _editor_selection_move
     bindkey "$key" "select-$movement"
   done
-  for key movement in '^?' backward-delete-char '\e[3~' delete-char '\e[3;5~' kill-word
+  local widget
+  for key widget in '^?' backspace '^H' backspace '\e[3~' delete-char '\e[3;5~' kill-word
   do
-    zle -N "selection-or-$movement" _editor_selection_delete
-    bindkey "$key" "selection-or-$movement"
+    if [[ $widget == backspace ]]; then
+      widget=$(bindkey "$key")
+      widget=${widget#* }
+      [[ $widget == (backward-delete-char|vi-backward-delete-char|autopair-delete) ]] || continue
+    fi
+    zle -N "selection-or-$widget" _editor_selection_delete_or_fallback
+    bindkey "$key" "selection-or-$widget"
+  done
+  for widget in autopair-insert autopair-close; do
+    if (( $+widgets[$widget] && ! $+widgets[editor-selection-original-$widget] )); then
+      zle -A "$widget" "editor-selection-original-$widget"
+      zle -N "$widget" _editor_selection_pair
+    fi
   done
 }
